@@ -104,3 +104,30 @@ def test_val_every_n_below_one_is_rejected(tmp_path):
     # the YAML value is live now, so it gets the same check
     with pytest.raises(ValueError, match="tr_config.val_every_n must be >= 1"):
         _resolve(tmp_path, {"val_every_n": 0}, [])
+
+
+def test_underscore_spellings_parse_like_other_stages():
+    # vesuvius.train declares hyphenated flags inside argument groups; the
+    # underscore spellings every other stage accepts must work here too.
+    args = build_parser().parse_args(
+        ["--config_path", "x.yaml", "--batch_size", "2", "--max_epoch", "7",
+         "--pretrained-checkpoint", "mae.pt"])
+    assert args.config_path == "x.yaml"
+    assert args.batch_size == 2
+    assert args.max_epoch == 7
+    assert args.pretrained_checkpoint == "mae.pt"
+    # Declared spellings keep working, including explicit aliases.
+    args = build_parser().parse_args(
+        ["--config", "x.yaml", "--batch-size", "3", "--checkpoint_path", "ck.pt"])
+    assert args.batch_size == 3
+    assert args.checkpoint_path == "ck.pt"
+
+
+def test_help_shows_declared_spellings_and_defaults_only():
+    help_text = build_parser().format_help()
+    assert "--batch-size" in help_text
+    assert "--batch_size" not in help_text
+    assert "--config-path" in help_text
+    assert "--config_path" not in help_text
+    # ArgumentDefaultsHelpFormatter behavior is preserved alongside alias-hiding.
+    assert "(default: 42)" in help_text

@@ -10,6 +10,7 @@ import torch
 from vesuvius.models.configuration.config_manager import ConfigManager
 from vesuvius.models.datasets.intensity_properties import load_intensity_props_formatted
 from vesuvius.models.utilities.cli_utils import update_config_from_args
+from vesuvius.utils.cli import HyphenUnderscoreParser
 
 
 def _configured_auxiliary_target_names(mgr) -> list[str]:
@@ -44,7 +45,11 @@ def build_parser() -> argparse.ArgumentParser:
     kept unless the flag is passed explicitly; see update_config_from_args for
     the fallback used when neither sets it.
     """
-    parser = argparse.ArgumentParser(
+    # HyphenUnderscoreParser like the other pipeline stages, so the grouped
+    # hyphenated flags below also answer to their underscore spellings
+    # (--batch_size, --config_path, ...). Alias-hiding composes with the
+    # defaults formatter, so --help still shows one spelling plus defaults.
+    parser = HyphenUnderscoreParser(
         description="Train Vesuvius neural networks for ink detection and segmentation",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter
     )

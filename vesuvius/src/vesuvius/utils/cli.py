@@ -14,8 +14,13 @@ affected flag, it derives the alternate spelling automatically: any long option 
     parser = HyphenUnderscoreParser(description=...)
     parser.add_argument('--chunk_size', ...)   # --chunk-size works too
 
+Flags declared on argument groups (including mutually exclusive groups) get the same
+treatment, so a CLI can organise its --help into sections without losing the aliases.
+
 The auto-derived spellings are hidden from --help, so the help text still shows one
-canonical name per flag rather than doubling in width.
+canonical name per flag rather than doubling in width. That hiding is composed with any
+formatter_class the caller passes (e.g. ArgumentDefaultsHelpFormatter) instead of being
+silently dropped by it.
 """
 
 from __future__ import annotations
@@ -54,12 +59,95 @@ class _HideAutoAliases(argparse.HelpFormatter):
             action.option_strings = original
 
 
+_composed_formatters: dict[type, type] = {}
+
+
+def _with_alias_hiding(formatter):
+    """Return a formatter class that hides auto-aliases on top of ``formatter``.
+
+    ``None`` (argparse's default) and formatters that already hide aliases pass
+    through unchanged. Anything else is subclassed together with
+    _HideAutoAliases, whose _format_action_invocation delegates to the caller's
+    formatter via super(), so e.g. ArgumentDefaultsHelpFormatter still appends
+    "(default: ...)" while the derived spellings stay hidden. Composed classes
+    are cached so repeated parser construction reuses one class per formatter.
+    """
+    if formatter is None:
+        return _HideAutoAliases
+    if not isinstance(formatter, type) or issubclass(formatter, _HideAutoAliases):
+        return formatter
+    composed = _composed_formatters.get(formatter)
+    if composed is None:
+        composed = type(
+            f"_HideAutoAliases{formatter.__name__}",
+            (_HideAutoAliases, formatter),
+            {"__module__": __name__},
+        )
+        _composed_formatters[formatter] = composed
+    return composed
+
+
+class _AliasedGroupMixin:
+    """add_argument for argument groups, routed through the parser's alias logic.
+
+    Stock argparse groups register flags directly on the shared container, which
+    bypasses HyphenUnderscoreParser.add_argument entirely -- grouped flags got no
+    alternate spelling. Groups created by the parser (or by another group) carry
+    a reference back to it and delegate here instead.
+    """
+
+    _alias_parser = None
+
+    def _bind(self, parser):
+        self._alias_parser = parser
+        return self
+
+    def add_argument(self, *args, **kwargs):
+        return self._alias_parser._add_aliased_argument(self, args, kwargs)
+
+    def add_argument_group(self, *args, **kwargs):
+        group = _AliasedArgumentGroup(self, *args, **kwargs)._bind(self._alias_parser)
+        self._action_groups.append(group)
+        return group
+
+    def add_mutually_exclusive_group(self, **kwargs):
+        group = _AliasedMutuallyExclusiveGroup(self, **kwargs)._bind(self._alias_parser)
+        self._mutually_exclusive_groups.append(group)
+        return group
+
+
+class _AliasedArgumentGroup(_AliasedGroupMixin, argparse._ArgumentGroup):
+    """An argument group whose flags answer to both separator spellings."""
+
+
+class _AliasedMutuallyExclusiveGroup(_AliasedGroupMixin, argparse._MutuallyExclusiveGroup):
+    """A mutually exclusive group whose flags answer to both separator spellings."""
+
+
 class HyphenUnderscoreParser(argparse.ArgumentParser):
     """ArgumentParser that also answers to the opposite separator on every long option."""
 
     def __init__(self, *args, **kwargs):
-        kwargs.setdefault("formatter_class", _HideAutoAliases)
+        # Compose alias-hiding with the caller's formatter instead of letting an
+        # explicit formatter_class silently replace it. formatter_class is the
+        # sixth positional parameter of ArgumentParser.__init__.
+        if "formatter_class" in kwargs:
+            kwargs["formatter_class"] = _with_alias_hiding(kwargs["formatter_class"])
+        elif len(args) > 5:
+            args = args[:5] + (_with_alias_hiding(args[5]),) + args[6:]
+        else:
+            kwargs["formatter_class"] = _HideAutoAliases
         super().__init__(*args, **kwargs)
+
+    def add_argument_group(self, *args, **kwargs):
+        group = _AliasedArgumentGroup(self, *args, **kwargs)._bind(self)
+        self._action_groups.append(group)
+        return group
+
+    def add_mutually_exclusive_group(self, **kwargs):
+        group = _AliasedMutuallyExclusiveGroup(self, **kwargs)._bind(self)
+        self._mutually_exclusive_groups.append(group)
+        return group
 
     def _release_derived(self, option: str) -> None:
         """Give up a derived spelling so an explicit declaration can claim it.
@@ -76,6 +164,11 @@ class HyphenUnderscoreParser(argparse.ArgumentParser):
         del self._option_string_actions[option]
 
     def add_argument(self, *args, **kwargs):
+        return self._add_aliased_argument(self, args, kwargs)
+
+    def _add_aliased_argument(self, container, args, kwargs):
+        """Register a flag on ``container`` (the parser or one of its groups),
+        deriving the alternate separator spelling for each long option."""
         for opt in args:
             if isinstance(opt, str) and opt.startswith("-"):
                 self._release_derived(opt)
@@ -89,7 +182,8 @@ class HyphenUnderscoreParser(argparse.ArgumentParser):
             if alt and alt not in args and alt not in extra \
                     and alt not in self._option_string_actions:
                 extra.append(alt)
-        action = super().add_argument(*args, *extra, **kwargs)
+        action = argparse._ActionsContainer.add_argument(
+            container, *args, *extra, **kwargs)
         if extra:
             action._auto_aliases = tuple(extra)
         return action
